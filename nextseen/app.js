@@ -263,7 +263,8 @@ function valid(o) {
   for (const k in o.lists || {}) if (/^[\w-]+$/.test(k) && o.lists[k]) r.lists[k] = { name: String(o.lists[k].name || ''), u: +o.lists[k].u || 0, ...(o.lists[k].del ? { del: true } : {}) };
   return r;
 }
-const FILE = 'reprise.json';
+const FILE = 'reprise.json', INBOX = 'titres-retrouves.json';
+let inbox = null, asked = '';
 const canSync = () => !DEMO && !!(ls.get('gh') && ls.get('repo'));
 let syncing = null, again = false, syncErr = '';
 async function gh(path, opt = {}, token = ls.get('gh'), repo = ls.get('repo')) {
@@ -280,13 +281,25 @@ function sync() {
   return syncing = (async () => {
     try {
       for (let i = 0; i < 4; i++) if (await syncOnce()) break; else if (i === 3) throw new ApiError('La synchro est très sollicitée, elle réessaiera.', 409);
-      syncErr = ''; ls.set('synced', String(now()));
+      syncErr = ''; ls.set('synced', String(now())); setTimeout(openInbox, 300);
     } catch (e) { syncErr = e.message; }
   })().finally(() => { syncing = null; if (again) { again = false; changed(); } if (route()[0] === 'reglages') soft(); });
 }
+/* Des titres attendent dans le dépôt privé : on propose de les trier, puis on retire le fichier */
+async function openInbox() {
+  const sha = inbox; if (!sha || asked === sha || dlg.open || swiping || !ls.get('tmdb') || /INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return;
+  asked = sha;
+  try {
+    const b = await gh('/git/blobs/' + sha, { headers: { accept: 'application/vnd.github.raw+json' } }), o = JSON.parse(await b.text()); if (o.app !== 'reprise-retrouves' || !Array.isArray(o.items)) return;
+    if (!await ask('Tes titres TV Time', `${o.items.length} séries et films t'attendent. Ils deviennent des cartes à swiper : à droite si tu l'as vu, puis « Pas tout ? » si tu n'as pas fini la série.`, 'Commencer')) return;
+    const r = await importFound(o, () => {});
+    await gh('/contents/' + INBOX, { method: 'DELETE', body: JSON.stringify({ message: 'NextSeen : titres importés', sha }) }); inbox = null;
+    location.hash = 'jour'; render(); toast(`${plur(r.ask, 'titre')} à trier${r.lost.length ? `, ${r.lost.length} introuvable${r.lost.length > 1 ? 's' : ''} : ${r.lost.join(', ')}` : ''}`);
+  } catch (e) { asked = ''; fail(e); }
+}
 async function syncOnce() {
   const dir = await gh('/contents/'); let sha = null, remote = { v: 1, items: {}, lists: {}, skips: {}, daily: null, profile: null };
-  if (dir.ok) sha = (await dir.json()).find(f => f.name === FILE)?.sha || null;
+  if (dir.ok) { const l = await dir.json(); sha = l.find(f => f.name === FILE)?.sha || null; inbox = l.find(f => f.name === INBOX)?.sha || null; }
   else if (dir.status !== 404) throw new ApiError('GitHub a refusé la lecture (code ' + dir.status + ').', dir.status);
   if (sha) {
     const b = await gh('/git/blobs/' + sha, { headers: { accept: 'application/vnd.github.raw+json' } });
@@ -910,7 +923,7 @@ async function drawSeason(n) {
   try {
     const d = await season(id, n), x = get('tv', id), t = today(); if (cur.id !== id || !$('#s' + n)) return;
     const eps = d.episodes || [], out = e => e.air_date && e.air_date <= t, left = eps.filter(e => out(e) && !isSeen(x, n, e.episode_number)).length;
-    $('#s' + n).innerHTML = (left ? `<button class="btn" data-act="allseason" data-n="${n}">Cocher toute la saison</button>` : '') + eps.map(e => {
+    $('#s' + n).innerHTML = `<div class="row">${left ? `<button class="btn" data-act="allseason" data-n="${n}">Cocher toute la saison</button>` : ''}${eps.some(e => isSeen(x, n, e.episode_number)) ? `<button class="btn" data-act="noseason" data-n="${n}">Décocher toute la saison</button>` : ''}</div>` + eps.map(e => {
       const on = isSeen(x, n, e.episode_number);
       return `<div class="ep"><button data-act="syn" aria-expanded="false"><b>${e.episode_number}. ${esc(e.name || 'Épisode ' + e.episode_number)}</b><small>${[e.air_date ? fdate(e.air_date) : 'Date à venir', e.runtime ? e.runtime + ' min' : ''].filter(Boolean).join(' · ')}</small><p hidden>${esc(e.overview || 'Pas de résumé.')}</p></button><button class="tick${on ? ' on' : ''}" data-act="ep" data-id="${id}" data-s="${n}" data-e="${e.episode_number}" aria-pressed="${on}" aria-label="Épisode ${e.episode_number}"${on || out(e) ? '' : ' disabled'}>${icon('check')}</button></div>`;
     }).join('');
@@ -945,6 +958,7 @@ function vReglages() {
   <section class="box"><h2>Clé TMDB</h2><label class="f">Remplacer la clé<input type="password" id="key" placeholder="Une clé est enregistrée" autocomplete="off"></label><div><button class="btn" data-act="savekey">Enregistrer</button></div></section>`}
   ${typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission ? '<section class="box"><h2>Relief</h2><p class="mute">Le décor et les affiches suivent l\'inclinaison de ton téléphone.</p><div><button class="btn" data-act="gyro">Activer</button></div></section>' : ''}
   <section class="box"><h2>Mon profil</h2><div class="who">${avatar()}<span>${esc(me().name || 'Pas encore de pseudo')}</span></div><div><button class="btn" data-act="profile">Modifier</button></div></section>
+  <section class="box"><h2>Quand je coche un épisode</h2><label class="f">Cocher aussi ceux d'avant<select id="prev">${opt('tout', 'Oui, dans toute la série', prevMode())}${opt('saison', 'Oui, dans la même saison', prevMode())}${opt('non', 'Non, seulement celui-là', prevMode())}</select></label></section>
   <section class="box"><h2>Où regarder</h2><label class="f">Pays<select id="region">${['FR', 'MA', 'BE', 'CH', 'CA', 'ES', 'GB', 'US'].map(c => opt(c, cname(c), region())).join('')}</select></label></section>
   <p><small>This product uses the TMDB API but is not endorsed or certified by TMDB. Disponibilités fournies par JustWatch.</small></p></div>`;
 }
@@ -1020,9 +1034,16 @@ const act = {
     const s = +b.dataset.s, e = +b.dataset.e; b.disabled = true;
     const x = await ensure('tv', b.dataset.id, 'watch');
     if (isSeen(x, s, e)) { setEps(x, [[s, e]], 0); return paint(); }
-    burstAt(b); tickEp(x, s, e);
-    const before = airedList(x, [s, e]).filter(([a, c]) => a !== s || c !== e);
-    if (before.length) toast(`Cocher aussi ${before.length > 1 ? `les ${before.length} épisodes` : "l'épisode"} d'avant ?`, 'Oui', () => { setEps(x, before, 1); paint(); });
+    burstAt(b);
+    // Coche aussi ce qui précède, selon le réglage : toute la série, la saison, ou rien
+    const mode = prevMode(), before = mode === 'non' ? [] : airedList(x, [s, e]).filter(([a, c]) => (a !== s || c !== e) && (mode === 'tout' || a === s));
+    if (!before.length) return tickEp(x, s, e);
+    const u = undo(x, [...before, [s, e]]); setEps(x, before, 1); setEps(x, [[s, e]], now()); paint();
+    toast(`S${s} É${e} et ${before.length > 1 ? `les ${before.length} épisodes` : "l'épisode"} d'avant cochés`, 'Annuler', u);
+  },
+  noseason(b) {
+    const n = +b.dataset.n, x = get('tv', cur.id), l = Object.keys(x.eps).filter(k => x.eps[k][0] && +k.split('.')[0] === n).map(k => k.split('.').map(Number)), u = undo(x, l);
+    setEps(x, l, 0); paint(); toast(`Saison ${n} décochée`, 'Annuler', u);
   },
   ctaEp(b) { burstAt(b); const x = get('tv', cur.id); tickEp(x, ...progress(x).next); },
   syn(b) { const p = $('p', b); p.hidden = !p.hidden; b.setAttribute('aria-expanded', !p.hidden); },
@@ -1135,6 +1156,7 @@ const act = {
   history() { $('#hist').click(); },
   import() { $('#file').click(); }
 };
+const prevMode = () => ls.get('prev') || 'tout';
 const press = b => [...b.parentNode.children].forEach(c => c.setAttribute('aria-pressed', c === b));
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (!b || b.disabled) return; Promise.resolve().then(() => act[b.dataset.act](b)).catch(er => { b.disabled = false; fail(er); }); });
 
@@ -1147,6 +1169,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', async e => {
   const i = e.target.id, v = e.target.value;
+  if (i === 'prev') { ls.set('prev', v); toast('Réglage enregistré'); }
   if (i === 'region') { ls.set('region', v); toast('Pays enregistré'); }
   if (i === 'seen') { const x = get(cur.t, cur.id); x.seen = v ? Math.floor(parse(v).getTime() / 1000) + 43200 : 1; touch(x); changed(); paint(); }
   if (i === 'hist' && e.target.files[0]) {

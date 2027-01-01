@@ -1,5 +1,5 @@
 // Permet d'ouvrir l'appli sans réseau. L'appli elle-même : réseau d'abord, copie locale sinon.
-const SHELL = 'reprise-shell-4', IMG = 'reprise-img-1', MAX = 500;
+const SHELL = 'reprise-shell-5', IMG = 'reprise-img-1', MAX = 500;
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'demo.js', 'font.woff2', 'mono.woff2', 'art/o-stack.webp', 'art/o-check.webp', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
